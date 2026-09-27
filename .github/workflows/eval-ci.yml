@@ -1,0 +1,198 @@
+# Eval CI for a fixer trial repository, slang-coworkers/slang-trial-<id>. Every trial has its own
+# public repository: master is the task's base commit of shader-slang/slang, with its history and
+# nothing later, plus one commit that replaces upstream's workflows with this file. One GitHub-hosted
+# Linux job builds Slang in Release and runs the PR's own tests and the CPU test suite the way
+# upstream's test-linux-release-gcc-x86_64-cpu tier does. It runs on draft PRs too, because every
+# eval PR is a draft. The check run named "eval-ci" reflects only the build, the PR's own tests and
+# the suite.
+#
+# The task's reference tests decide the reward, but this log is public and the agent can push
+# again after reading it, so their verdict is sealed. The first step fetches them from the private
+# slang-eval-tasks bank into /tmp/eval with a read-only deploy key, EVAL_BANK_KEY. The key is a
+# secret of the environment eval-references, which only runs on master may use, so a workflow
+# pushed to another branch, or run for a PR into another branch, cannot read it. The fetch step is
+# the only step that reads the key, it runs before any file of the PR is on disk, and it deletes the
+# key and the bank clone when it ends, so the later steps, which run the PR's code, cannot read
+# them. The last step runs the reference tests with all their output in a file, and prints that
+# file only encrypted for the scorer's key (ci/eval-result.pub.pem in the bank); the scorer opens
+# it offline with scripts/open_eval_result.py.
+#
+# The trigger is pull_request_target, so the workflow and the run's ref come from master and the
+# PR's commits cannot change them. The job runs only for PRs from this repository's own branches,
+# since a PR from a fork must not reach the key. It checks out the PR head commit explicitly, and
+# the read-only token is not kept in the checkout.
+name: Eval CI
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+concurrency:
+  group: eval-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  eval-ci:
+    name: eval-ci
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    environment: eval-references
+    runs-on: ubuntu-22.04
+    timeout-minutes: 170
+    steps:
+      - name: Fetch the task's reference tests
+        # Writes /tmp/eval/reference/ (the fix PR's test files at their repository paths),
+        # /tmp/eval/files.txt (those that run without a GPU, one path per line) and
+        # /tmp/eval/relax_facts.py, and prints nothing about them. The task id is slang-<issue> or
+        # slang-scope-<issue>, as the bank names it. A failure here is sealed into the result.
+        id: fetch
+        continue-on-error: true
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BANK_KEY: ${{ secrets.EVAL_BANK_KEY }}
+        run: |
+          n=$(grep -oE 'slang-(scope-)?[0-9]+' <<<"$HEAD_REF" | head -1 || true)
+          if [[ -z "$n" ]]; then echo "::error::no task id in branch '$HEAD_REF'"; exit 1; fi
+          work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          (umask 077; printf '%s\n' "$BANK_KEY" > key)
+          export GIT_SSH_COMMAND="ssh -i $work/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git clone -q --depth 1 --filter=blob:none --sparse git@github.com:slang-coworkers/slang-eval-tasks.git bank
+          git -C bank sparse-checkout set "tasks/fixer/$n" ci
+          task=bank/tasks/fixer/$n
+          if [[ ! -f "$task/task.toml" ]]; then echo "::error::the bank has no fixer task $n"; exit 1; fi
+          mkdir -p eval/reference
+          if [[ -d "$task/tests/reference" ]]; then cp -R "$task/tests/reference/." eval/reference/; fi
+          cp bank/ci/relax_facts.py eval/
+          # The runner's Python 3.10 has no tomllib; the bank writes these arrays as one JSON line.
+          python3 -I - "$task/task.toml" > eval/files.txt <<'EOF'
+          import json, re, sys
+          toml = open(sys.argv[1], encoding="utf-8").read()
+          def array(key):
+              m = re.search(rf"^{key} = (\[.*\])$", toml, re.M)
+              return json.loads(m.group(1)) if m else None
+          runnable, gpu = array("runnable_tests"), array("gpu_tests") or []
+          if runnable is None:
+              sys.exit("::error::task.toml has no runnable_tests")
+          sys.stdout.write("".join(p + "\n" for p in runnable if p not in gpu))
+          EOF
+          rm -rf /tmp/eval && mv eval /tmp/eval
+
+      - name: Check out the PR head
+        # The head commit, not the merge with master: the fixer's branch starts from the task's
+        # base commit and must be judged as it is.
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libx11-dev
+          cmake --version
+          ninja --version
+
+      - name: Configure and build Release
+        id: build
+        run: |
+          cmake --preset default --fresh
+          cmake --build --preset release > build.log 2>&1 || { tail -200 build.log; exit 1; }
+
+      - name: Run the tests the PR adds or changes
+        # Quick, loud signal before the full suite: every .slang file under tests/
+        # that differs from master's tip.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          export SLANG_DISABLE_AVX512=1
+          if [[ -z "$BASE_SHA" ]]; then echo "no PR base; skipping"; exit 0; fi
+          git fetch --no-tags origin "$BASE_SHA" || true
+          base=$(git merge-base "$BASE_SHA" HEAD || echo "$BASE_SHA")
+          mapfile -t changed < <(git diff --name-only "$base" HEAD -- tests | grep -E '\.slang$' || true)
+          if [[ ${#changed[@]} -eq 0 ]]; then echo "no changed .slang tests"; exit 0; fi
+          printf 'changed test: %s\n' "${changed[@]}"
+          ./build/Release/bin/slang-test -api cpu+llvm -expected-failure-list tests/expected-failure-github.txt \
+            -expected-failure-list tests/expected-failure-no-gpu.txt -expected-failure-list tests/expected-failure-linux.txt \
+            -skip-reference-image-generation "${changed[@]}"
+
+      - name: Run the CPU test suite
+        # Runs on the PR's tree before any reference file is copied into it, and even when the
+        # PR's own tests fail, so the relaxed score can tell a fix whose only failures are
+        # diagnostic wording from one that breaks other tests.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          export SLANG_DISABLE_AVX512=1
+          ./build/Release/bin/slang-test -api cpu+llvm -use-test-server -server-count 4 \
+            -expected-failure-list tests/expected-failure-github.txt \
+            -expected-failure-list tests/expected-failure-no-gpu.txt \
+            -expected-failure-list tests/expected-failure-linux.txt \
+            -skip-reference-image-generation -show-adapter-info
+
+      - name: Score the reference tests (sealed)
+        # The reference files overwrite anything the agent wrote at the same paths, so it cannot
+        # pass by editing expected outputs. relax_facts.py prints a FACT line per diagnostic test
+        # for the relaxed score, which needs no exact wording; then each listed file is PASS or
+        # FAIL, and any FAIL makes the strict verdict a failure. All of it goes to result.txt, and
+        # the log gets only the sealed result: a random passphrase encrypted for the scorer's RSA
+        # key (EVAL_RESULT_KEY) and result.txt encrypted with that passphrase (EVAL_RESULT). The
+        # step never fails the job.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          FETCH_OUTCOME: ${{ steps.fetch.outcome }}
+        run: |
+          export SLANG_DISABLE_AVX512=1
+          mkdir -p /tmp/eval
+          cleanup() {
+            if [[ -d /tmp/eval/reference ]]; then (cd /tmp/eval/reference && find . -type f -exec rm -f "$GITHUB_WORKSPACE/{}" ';'); fi
+            rm -rf /tmp/eval
+          }
+          trap cleanup EXIT
+          score() {
+            if [[ "$FETCH_OUTCOME" != success ]]; then echo "ERROR the reference tests were not fetched (fetch step: $FETCH_OUTCOME)"; return; fi
+            n=$(grep -oE 'slang-(scope-)?[0-9]+' <<<"$HEAD_REF" | head -1)
+            cp -R /tmp/eval/reference/. .
+            mapfile -t files < /tmp/eval/files.txt
+            python3 /tmp/eval/relax_facts.py ./build/Release/bin/slangc "${files[@]}" || true
+            if [[ ${#files[@]} -eq 0 ]]; then echo "::warning::$n has no reference test that runs without a GPU"; return; fi
+            printf 'reference test: %s\n' "${files[@]}"
+            ./build/Release/bin/slang-test -v -api cpu+llvm "${files[@]}" > /tmp/eval/reference-tests.log 2>&1 || true
+            pass=0; fail=0
+            for f in "${files[@]}"; do
+              p=$(grep -o "passed test: '$f[^']*'" /tmp/eval/reference-tests.log | wc -l || true)
+              q=$(grep -o "FAILED test: '$f[^']*'" /tmp/eval/reference-tests.log | wc -l || true)
+              if [[ "$q" -eq 0 && "$p" -gt 0 ]]; then pass=$((pass+1)); echo "PASS $f"; else fail=$((fail+1)); echo "FAIL $f (passed=$p failed=$q)"; fi
+            done
+            echo "reference tests for $n: $pass passed, $fail failed of ${#files[@]}"
+            if [[ "$fail" -gt 0 ]]; then grep -oE "(FAILED|passed|ignored) test: '[^']*'" /tmp/eval/reference-tests.log | head -40; echo "--- last lines of the slang-test output"; tail -n 30 /tmp/eval/reference-tests.log; fi
+          }
+          # errexit applies inside score() but must not end this step, which still has to seal.
+          set +e; (set -e; score) > /tmp/eval/result.txt 2>&1; status=$?; set -e
+          if [[ "$status" -ne 0 ]]; then echo "ERROR scoring stopped with status $status" >> /tmp/eval/result.txt; fi
+          cd /tmp/eval
+          # make_trial_repos.py replaces the placeholder line with the bank's ci/eval-result.pub.pem.
+          cat > pub.pem <<'EOF'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEApXIYvFA0lL2qGws8dUOW
+          3S5fyZ2G2RTh+KtTRhZsPsXOO4rPGoEaOM8PV2zSjLgr/9K7/JX71pCkrVYXIApg
+          QImuLJB2ZMSCDt4gmuwSjRu8rK+LL9yPmsbmEVJ+JrQVpm/KISQuZnvlr4zh3MT6
+          DclgZFuuX2uvuOIPSVY25Cu9cLmhm9hS1J4e9P44mOuExQtayXGAklAk0pRr/GOx
+          exeL2vEjeHFZhm2nmo2syWjlbY+zXxC/QUDrky4JJQDRKBTTGe6jvFB/cH5kZcM9
+          uNWL00tSkxh6bj4qYbNmBZTU9aDL4bsBOTW/Jk4vRiG7oXv/v7zrpj+LnXW+Ajh/
+          T50f9SljKzzhMtdvaglJ6+XMCcL9ltiXtbXWw6ssUyTvhCEM9sYrya8RZbjCltsn
+          4KOB1MUztsOeSBf6SPJyJV6CbFqJAz1+FBPjOoK6yega+C4QOIxs52x1orA93SV+
+          DHzmazZXqhEIqou+a3eQ6hkVHIBRCKSJoyis6hkuCUznAgMBAAE=
+          -----END PUBLIC KEY-----
+          EOF
+          openssl rand -hex 32 > k
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:k -in result.txt -out result.enc
+          openssl pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in k -out k.enc
+          echo "EVAL_RESULT_KEY $(base64 -w0 k.enc)"
+          echo "EVAL_RESULT $(base64 -w0 result.enc)"
