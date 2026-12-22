@@ -643,9 +643,11 @@ void initCommandOptions(CommandOptions& options)
          "-trace-branch-coverage",
          nullptr,
          "Instrument the shader with per-branch-arm coverage counters for "
-         "if/else, loop-condition, switch case/default arms, and switch no-match "
-         "default paths. Expression-level short-circuit and ternary branches are "
-         "not instrumented by this mode yet. "
+         "if/else, loop-condition, switch case/default arms, switch no-match "
+         "default paths, scalar ternary ?: conditions, and scalar short-circuiting "
+         "&&/|| left operands. Expression forms that do not branch (vector ?:, "
+         "vector &&/||, and &&/|| under -disable-short-circuit) are not "
+         "instrumented. "
          "Shares the synthesized `__slang_coverage` buffer and coverage metadata path."},
         {OptionKind::TraceCoverageBoolean,
          "-trace-coverage-boolean",
