@@ -196,3 +196,4 @@ jobs:
           openssl pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in k -out k.enc
           echo "EVAL_RESULT_KEY $(base64 -w0 k.enc)"
           echo "EVAL_RESULT $(base64 -w0 result.enc)"
+# Registered by make_trial_repos.py after the repository's event policy settled.
