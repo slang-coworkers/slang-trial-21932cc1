@@ -371,7 +371,7 @@ same source location across two compiles or shader variants, and one
 slot may serve several source locations. Aggregate by the source
 attribution in the manifest or metadata, never by slot index.
 
-The counter buffer and the manifest must come from the _same_ compile.
+The counter buffer and the manifest must come from the *same* compile.
 `slang-coverage-to-lcov.py` enforces this by requiring the buffer size
 to match `counter_count` exactly; a mismatch is an error rather than a
 silently truncated read, because a prefix of a stale buffer produces

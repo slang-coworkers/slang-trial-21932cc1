@@ -124,7 +124,7 @@ void someFunction(uint N)
 }
 ```
 
-Because the block boundary _is_ the region boundary, every structural
+Because the block boundary *is* the region boundary, every structural
 split falls out for free: `if` / `else` arms, `switch` cases, loop
 bodies versus loop exits, early `return` / `break` / `continue`, and
 short-circuit operands all begin new blocks during lowering, so none of
@@ -568,7 +568,7 @@ Line coverage already shares one counter across the source entries of
 a straight-line region (see [Counter coalescing](#counter-coalescing)),
 but each entry still names a concrete counter and reports a real
 count. Future source-region coverage may move further toward a
-clang-style model where entries describe source _ranges_ and some
+clang-style model where entries describe source *ranges* and some
 reported counts are derived arithmetically from other counters rather
 than read directly. That would extend coverage metadata — most likely
 by using `kInvalidCoverageCounterIndex` for derived entries — but it
