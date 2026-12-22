@@ -326,7 +326,7 @@ Instrument the shader with per-function-entry coverage counters. Shares the synt
 
 <a id="trace-branch-coverage"></a>
 ### -trace-branch-coverage
-Instrument the shader with per-branch-arm coverage counters for if/else, loop-condition, switch case/default arms, and switch no-match default paths. Expression-level short-circuit and ternary branches are not instrumented by this mode yet. Shares the synthesized `__slang_coverage` buffer and coverage metadata path. 
+Instrument the shader with per-branch-arm coverage counters for if/else, loop-condition, switch case/default arms, switch no-match default paths, scalar ternary ?: conditions, and scalar short-circuiting &amp;&amp;/|| left operands. Expression forms that do not branch (vector ?:, vector &amp;&amp;/||, and &amp;&amp;/|| under [-disable-short-circuit](#disable-short-circuit)) are not instrumented. Shares the synthesized `__slang_coverage` buffer and coverage metadata path. 
 
 
 <a id="trace-coverage-boolean"></a>

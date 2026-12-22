@@ -131,11 +131,13 @@ counters are inserted, with examples, see
      entry.
    - `-trace-branch-coverage` emits
      `IncrementBranchCoverageCounter` for `if` / `else` arms and
-     loop-condition true/false arms (`for`, `while`, `do while`) and
+     loop-condition true/false arms (`for`, `while`, `do while`),
      source `switch` case/default dispatch arms, including the
-     implicit no-match default path when no `default` label exists.
-     Expression-level short-circuit and ternary branches are not
-     instrumented yet.
+     implicit no-match default path when no `default` label exists,
+     scalar ternary `?:` conditions, and scalar short-circuiting
+     `&&` / `||` left operands. Expression forms that do not branch
+     (vector `?:`, vector `&&`/`||`, and `&&`/`||` under
+     `-disable-short-circuit`) are not instrumented.
    - Marker ops are opaque void IR instructions. They do not reference
      a buffer at this point; the IR coverage pass rewrites them later.
    - The marker source position rides on the standard per-instruction
